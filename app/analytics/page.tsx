@@ -355,53 +355,12 @@ export default function AnalyticsPage() {
 
   async function handleArchiveCurrentMonth() {
     if (!isLive || archiving) return;
-    if (!data || error) {
-      window.alert("目前即時報表尚未正常取得，請先確認 Google 報表同步正常後再封存。");
-      return;
-    }
-    const archiveTargetLabel = formatMonthLabel(archiveTargetMonth);
-    const nextMonthLabel = formatMonthLabel(archiveNextMonth);
-    const existingArchive = archiveMonths.find(
-      (item) => item.month === archiveTargetMonth && item.archived === true
-    );
-    const confirmed = window.confirm(
-      existingArchive
-        ? `⚠️ ${archiveTargetLabel}報表已經封存過！\n\n如果繼續，系統會重新建立封存並進入 ${nextMonthLabel}。\n\n確定要繼續嗎？`
-        : `確定要封存 ${archiveTargetLabel}報表並開啟 ${nextMonthLabel}嗎？\n\n系統會先建立完整 Google 試算表封存副本並驗證。\n驗證成功後，才會清理原工作報表的上月資料。\n原本工作報表網址維持不變。`
-    );
-    if (!confirmed) return;
+    setArchiving(true);
+    setArchiveMessage("");
+    setError("");
     try {
-      setArchiving(true);
-      setArchiveMessage("");
-      setError("");
-      const response = await fetch("/api/archive-month", {
-        method: "POST",
-        cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          month: archiveTargetMonth,
-          force: Boolean(existingArchive),
-        }),
-      });
-      const result = (await response.json()) as ArchiveActionResponse;
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || `封存 API 回傳錯誤：${response.status}`);
-      }
-      await loadArchiveMonths();
-      await loadData(false);
-      const successMessage = `✅ ${archiveTargetLabel}報表封存完成，工作報表已開啟 ${nextMonthLabel}。`;
-      setArchiveMessage(successMessage);
-      window.alert(
-        `${successMessage}\n\nGoogle 試算表封存副本已建立並驗證。\n調度可繼續使用原本的 Google 試算表網址。`
-      );
-    } catch (err) {
-      console.error("封存報表並換月失敗：", err);
-      const message = err instanceof Error ? err.message : "封存報表並換月失敗";
-      setArchiveMessage(`❌ ${message}`);
-      setError(message);
+      window.alert("正式換月已移至「每月報表管理中心」。\n\n請先在月結中心完成：\n1) 唯讀預覽\n2) 安全驗證\n3) 管理員確認後再執行。\n\n本頁不再直接執行換月，以避免繞過安全閘門。");
+      window.location.href = "/monthly-close";
     } finally {
       setArchiving(false);
     }

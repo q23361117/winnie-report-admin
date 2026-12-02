@@ -11,6 +11,8 @@ import {
 } from "firebase/firestore";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/firebase";
+import AdminShell from "@/components/admin/AdminShell";
+import AdminPageHeader from "@/components/admin/AdminPageHeader";
 
 type Member = {
   memberCode: string;
@@ -361,71 +363,50 @@ export default function CreditsPage() {
     );
 
   return (
-    <main className="min-h-screen bg-[#f4f7fb] text-slate-900">
-      <div className="flex min-h-screen">
-        <Sidebar />
+    <AdminShell>
+      <div className="mx-auto max-w-7xl px-5 py-7 md:px-8">
+        <AdminPageHeader
+          section="會員與乘車金"
+          title="乘車金管理"
+          description="查看會員餘額、入帳、使用與撤回紀錄。"
+          actions={
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              disabled={loading}
+              className="rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-600 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {loading ? "整理中…" : "重新整理"}
+            </button>
+          }
+        />
 
-        <section className="min-w-0 flex-1">
-          <MobileHeader />
+        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <SummaryCard
+            title="可用乘車金總額"
+            value={formatMoney(totalBalance)}
+            note="所有會員目前可用餘額"
+          />
 
-          <div className="mx-auto max-w-7xl px-5 py-7 md:px-8">
-            <header className="mb-7 flex flex-col justify-between gap-4 md:flex-row md:items-center">
-              <div>
-                <p className="text-sm font-semibold text-blue-600">
-                  會員乘車金系統
-                </p>
+          <SummaryCard
+            title="有餘額會員"
+            value={`${memberWithBalanceCount} 人`}
+            note="乘車金大於 0 的會員"
+          />
 
-                <h1 className="mt-1 text-3xl font-bold">
-                  乘車金管理
-                </h1>
+          <SummaryCard
+            title="累計入帳"
+            value={formatMoney(totalDeposits)}
+            note="所有正數乘車金紀錄"
+          />
 
-                <p className="mt-2 text-sm text-slate-500">
-                  查看會員餘額、入帳、使用與撤回紀錄。
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void loadData()}
-                disabled={loading}
-                className="rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-600 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {loading
-                  ? "整理中…"
-                  : "重新整理"}
-              </button>
-            </header>
-
-            <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              <SummaryCard
-                title="可用乘車金總額"
-                value={formatMoney(totalBalance)}
-                note="所有會員目前可用餘額"
-              />
-
-              <SummaryCard
-                title="有餘額會員"
-                value={`${memberWithBalanceCount} 人`}
-                note="乘車金大於 0 的會員"
-              />
-
-              <SummaryCard
-                title="累計入帳"
-                value={formatMoney(totalDeposits)}
-                note="所有正數乘車金紀錄"
-              />
-
-              <SummaryCard
-                title="待人工回收"
-                value={formatMoney(
-                  totalPendingRecovery
-                )}
-                note="撤回時餘額不足的金額"
-                danger={
-                  totalPendingRecovery > 0
-                }
-              />
-            </section>
+          <SummaryCard
+            title="待人工回收"
+            value={formatMoney(totalPendingRecovery)}
+            note="撤回時餘額不足的金額"
+            danger={totalPendingRecovery > 0}
+          />
+        </section>
 
             {errorMessage && (
               <div className="mt-5 rounded-2xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
@@ -731,10 +712,8 @@ export default function CreditsPage() {
                 )}
               </div>
             </section>
-          </div>
-        </section>
       </div>
-    </main>
+    </AdminShell>
   );
 }
 
@@ -794,82 +773,3 @@ function EmptyState({
   );
 }
 
-function Sidebar() {
-  return (
-    <aside className="hidden w-64 shrink-0 bg-[#0f1b2d] px-5 py-6 text-white lg:block">
-      <div className="flex items-center gap-3 px-2">
-        <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-500 text-xl">
-          🚕
-        </div>
-
-        <div>
-          <p className="text-lg font-bold">
-            維尼車隊
-          </p>
-          <p className="text-xs text-slate-400">
-            營運管理系統
-          </p>
-        </div>
-      </div>
-
-      <nav className="mt-10 space-y-2">
-        <Link
-          href="/"
-          className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-        >
-          ▦　營運總覽
-        </Link>
-
-        <Link
-          href="/analytics"
-          className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-        >
-          ◫　調度與財務
-        </Link>
-
-        <Link
-          href="/members"
-          className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-        >
-          ♙　會員管理
-        </Link>
-
-        <Link
-          href="/points"
-          className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-        >
-          ☆　集點紀錄
-        </Link>
-
-        <Link
-          href="/credits"
-          className="block rounded-xl bg-blue-500 px-4 py-3 text-sm font-medium text-white shadow-lg"
-        >
-          ▭　乘車金管理
-        </Link>
-      </nav>
-    </aside>
-  );
-}
-
-function MobileHeader() {
-  return (
-    <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 lg:hidden">
-      <div>
-        <p className="font-bold">
-          維尼車隊後台
-        </p>
-        <p className="text-xs text-slate-500">
-          乘車金管理
-        </p>
-      </div>
-
-      <Link
-        href="/members"
-        className="rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-blue-600"
-      >
-        會員管理
-      </Link>
-    </div>
-  );
-}

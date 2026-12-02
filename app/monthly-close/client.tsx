@@ -1,6 +1,9 @@
-"use client";
+﻿"use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import AdminPageHeader from "@/components/admin/AdminPageHeader";
+import AdminShell from "@/components/admin/AdminShell";
+import AdminStatCard from "@/components/admin/AdminStatCard";
 
 type Archive = {
   id?: string;
@@ -21,14 +24,54 @@ type ArchiveResponse = {
   message?: string;
 };
 
+type CheckItem = {
+  id: string;
+  label: string;
+  expected?: string;
+  actual?: string;
+  status: "ok" | "warn" | "blocked";
+};
+
+type MonthCounts = {
+  targetMonthRows: number;
+  nextMonthRows: number;
+  unknownRows: number;
+  duplicateCandidates: number;
+};
+
+type RolloverResponse = {
+  success?: boolean;
+  action?: "preview" | "verify" | "execute" | "recover";
+  operationId?: string;
+  month?: string;
+  nextMonth?: string;
+  message?: string;
+  requiredConfirmation?: string;
+  checks?: CheckItem[];
+  warnings?: string[];
+  monthCounts?: MonthCounts;
+  dashboardSummary?: {
+    sheetName?: string;
+    todayCount?: number;
+    monthCount?: number;
+    totalRows?: number;
+  };
+};
+
 const LIVE_ID = "1bYKuBjuLJQGBk7Bu-daOxrlITXxojB63zRACXCqj2Ew";
-const ARCHIVE_10_ID = "12voznV1LuUdXEEswI3iHiV1seAhOc2DSrKThRPd7Vfc";
+const BACKUP_11_ID = "1Nti983_96j-LzvQn3h1mCDJST04DRN3stlqDtkYRrRU";
+const TARGET_MONTH = "2026-11";
+const NEXT_MONTH = "2026-12";
 
 function safeSheetUrl(value: string | undefined, fallbackId?: string) {
   if (value) {
     try {
       const parsed = new URL(value);
-      if (parsed.protocol === "https:" && parsed.hostname === "docs.google.com" && parsed.pathname.startsWith("/spreadsheets/d/")) {
+      if (
+        parsed.protocol === "https:" &&
+        parsed.hostname === "docs.google.com" &&
+        parsed.pathname.startsWith("/spreadsheets/d/")
+      ) {
         return parsed.toString();
       }
     } catch {
@@ -41,11 +84,24 @@ function safeSheetUrl(value: string | undefined, fallbackId?: string) {
     : null;
 }
 
+function statusClass(status: CheckItem["status"]) {
+  if (status === "ok") return "bg-emerald-100 text-emerald-700";
+  if (status === "warn") return "bg-amber-100 text-amber-700";
+  return "bg-red-100 text-red-700";
+}
+
 export default function MonthlyClosePage() {
   const [archives, setArchives] = useState<Archive[]>([]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
+  const [monthKeyword, setMonthKeyword] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "archived" | "pending">("all");
+
+  const [rolloverBusy, setRolloverBusy] = useState(false);
+  const [rolloverResult, setRolloverResult] = useState<RolloverResponse | null>(null);
+  const [rolloverError, setRolloverError] = useState("");
+  const [confirmationInput, setConfirmationInput] = useState("");
 
   const loadArchives = useCallback(async () => {
     setLoading(true);
@@ -69,90 +125,354 @@ export default function MonthlyClosePage() {
     }
   }, []);
 
-  // Don't read Firestore on page entry. The list loads only after a click.
-  // This page never calls any mutation / rollover endpoint.
+  const callRollover = useCallback(
+    async (action: "preview" | "verify" | "execute" | "recover") => {
+      setRolloverBusy(true);
+      setRolloverError("");
+      try {
+        const response = await fetch("/api/archive-month", {
+          method: "POST",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            action,
+            month: TARGET_MONTH,
+            nextMonth: NEXT_MONTH,
+            operationId:
+              rolloverResult?.operationId ||
+              `rollover-${TARGET_MONTH}-to-${NEXT_MONTH}`,
+            confirmation: confirmationInput,
+            executeNow: action === "execute",
+          }),
+        });
+
+        const result = (await response.json()) as RolloverResponse;
+        if (!response.ok || !result.success) {
+          throw new Error(result.message || `換月流程錯誤（HTTP ${response.status}）`);
+        }
+
+        setRolloverResult(result);
+
+        if (action === "execute") {
+          await loadArchives();
+        }
+      } catch (cause) {
+        setRolloverError(cause instanceof Error ? cause.message : "換月流程失敗");
+      } finally {
+        setRolloverBusy(false);
+      }
+    },
+    [confirmationInput, loadArchives, rolloverResult?.operationId]
+  );
+
   useEffect(() => {
     document.title = "每月報表管理中心｜車隊後台";
   }, []);
 
-  const card: React.CSSProperties = {
-    border: "1px solid #e2e8f0", borderRadius: 16,
-    background: "white", padding: 22, boxShadow: "0 2px 8px rgba(15,23,42,.04)",
-  };
-  const link: React.CSSProperties = {
-    display: "inline-block", padding: "10px 15px", borderRadius: 10,
-    color: "white", background: "#2563eb", textDecoration: "none", fontWeight: 600,
-  };
+  const filteredArchives = useMemo(() => {
+    return archives.filter((entry) => {
+      const month = String(entry.month || entry.id || "").trim();
+      if (monthKeyword.trim() && !month.includes(monthKeyword.trim())) {
+        return false;
+      }
+
+      if (statusFilter === "archived") {
+        return entry.archived === true;
+      }
+
+      if (statusFilter === "pending") {
+        return entry.archived !== true;
+      }
+
+      return true;
+    });
+  }, [archives, monthKeyword, statusFilter]);
+
+  const archivedCount = archives.filter((item) => item.archived === true).length;
+  const pendingCount = archives.length - archivedCount;
+
+  const liveSheetUrl = safeSheetUrl(undefined, LIVE_ID);
+  const backupSheetUrl = safeSheetUrl(undefined, BACKUP_11_ID);
+
+  const requiredConfirmation =
+    rolloverResult?.requiredConfirmation || `確認換月${TARGET_MONTH}到${NEXT_MONTH}`;
 
   return (
-    <main style={{ minHeight: "100vh", background: "#f5f7fb", color: "#0f172a", padding: "32px 18px" }}>
-      <div style={{ maxWidth: 1100, margin: "0 auto" }}>
-        <a href="/" style={{ color: "#475569", textDecoration: "none" }}>← 返回營運總覽</a>
-        <header style={{ margin: "24px 0" }}>
-          <p style={{ margin: 0, color: "#2563eb", fontWeight: 700 }}>月結與歷史報表</p>
-          <h1 style={{ fontSize: 30, margin: "8px 0" }}>每月報表管理中心</h1>
-          <p style={{ color: "#64748b", margin: 0 }}>查詢目前工作報表及歷史封存；本頁為安全唯讀模式。</p>
-        </header>
-
-        <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px,1fr))", gap: 16 }}>
-          <div style={card}>
-            <p style={{ color: "#64748b", marginTop: 0 }}>目前工作月份</p>
-            <h2 style={{ fontSize: 27, margin: "8px 0" }}>2026 年 11 月</h2>
-            <p style={{ color: "#166534" }}>工作報表已啟用（先前核對結果）</p>
-            <a href={safeSheetUrl(undefined, LIVE_ID) || "#"} target="_blank" rel="noopener noreferrer" style={link}>開啟工作報表</a>
-          </div>
-          <div style={card}>
-            <p style={{ color: "#64748b", marginTop: 0 }}>上個月歷史封存</p>
-            <h2 style={{ fontSize: 27, margin: "8px 0" }}>2026 年 10 月</h2>
-            <p style={{ color: "#166534" }}>已完成封存（先前核對結果）</p>
-            <a href={safeSheetUrl(undefined, ARCHIVE_10_ID) || "#"} target="_blank" rel="noopener noreferrer" style={link}>開啟歷史副本</a>
-          </div>
-          <div style={card}>
-            <p style={{ color: "#64748b", marginTop: 0 }}>正式換月功能</p>
-            <h2 style={{ fontSize: 27, margin: "8px 0" }}>尚未開放</h2>
-            <p style={{ color: "#b45309" }}>需先完成後結、集點及封存核對</p>
-            <button type="button" disabled style={{ padding: "10px 15px", border: 0, borderRadius: 10, color: "#64748b", background: "#e2e8f0", cursor: "not-allowed" }}>一鍵換月（停用）</button>
-          </div>
-        </section>
-
-        <section style={{ ...card, marginTop: 18 }}>
-          <div style={{ display: "flex", gap: 16, justifyContent: "space-between", flexWrap: "wrap", alignItems: "center" }}>
-            <div>
-              <h2 style={{ margin: "0 0 5px" }}>歷史封存清單</h2>
-              <p style={{ margin: 0, color: "#64748b", fontSize: 14 }}>只有按下查詢才會呼叫後台 API；不自動刷新。</p>
-            </div>
-            <button onClick={() => void loadArchives()} disabled={loading} style={{ ...link, border: 0, cursor: loading ? "wait" : "pointer", opacity: loading ? 0.6 : 1 }}>
+    <AdminShell>
+      <div className="mx-auto max-w-7xl px-4 py-6 md:px-8">
+        <AdminPageHeader
+          section="每月報表管理"
+          title="11 月 -> 12 月安全換月中心"
+          description="先執行唯讀預覽與驗證；正式執行需管理員明確確認且後端執行閘門啟用。"
+          actions={
+            <button
+              type="button"
+              onClick={() => void loadArchives()}
+              disabled={loading}
+              className="rounded-xl bg-cyan-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+            >
               {loading ? "查詢中…" : "查詢歷史封存"}
             </button>
+          }
+        />
+
+        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <AdminStatCard label="正式工作報表 ID" value={LIVE_ID.slice(0, 10) + "..."} note="維持原 Spreadsheet ID，不可切換主檔" />
+          <AdminStatCard label="11 月備份 ID" value={BACKUP_11_ID.slice(0, 10) + "..."} note="用於歷史封存與驗證" tone="good" />
+          <AdminStatCard label="歷史封存筆數" value={`${archivedCount} 月`} note="reportArchives archived=true" tone="good" />
+          <AdminStatCard label="待確認月份" value={`${pendingCount} 月`} note="尚未封存或待驗證" tone={pendingCount > 0 ? "warn" : "good"} />
+        </section>
+
+        <section className="mt-5 grid gap-4 lg:grid-cols-3">
+          <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <p className="text-sm font-medium text-slate-500">目前工作月份</p>
+            <h2 className="mt-2 text-2xl font-bold text-slate-900">2026 年 11 月</h2>
+            <p className="mt-2 text-sm text-emerald-700">11、12 月目前在同一工作表，需先做月份邊界驗證。</p>
+            {liveSheetUrl ? (
+              <a
+                href={liveSheetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-4 inline-flex rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-2 text-sm font-semibold text-cyan-700"
+              >
+                開啟正式工作表
+              </a>
+            ) : null}
+          </article>
+
+          <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <p className="text-sm font-medium text-slate-500">11 月換月前備份</p>
+            <h2 className="mt-2 text-2xl font-bold text-slate-900">必須可讀且可查詢</h2>
+            <p className="mt-2 text-sm text-slate-600">執行前會檢查備份是否可讀，供歷史查詢使用。</p>
+            {backupSheetUrl ? (
+              <a
+                href={backupSheetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-4 inline-flex rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700"
+              >
+                開啟 11 月備份
+              </a>
+            ) : null}
+          </article>
+
+          <article className="rounded-2xl border border-amber-200 bg-amber-50 p-5 shadow-sm">
+            <p className="text-sm font-medium text-amber-800">正式執行</p>
+            <h2 className="mt-2 text-2xl font-bold text-amber-900">預設停用</h2>
+            <p className="mt-2 text-sm text-amber-800">需管理員明確確認與後端執行閘門同時成立才允許。</p>
+            <button
+              type="button"
+              disabled
+              className="mt-4 inline-flex cursor-not-allowed rounded-xl bg-slate-300 px-4 py-2 text-sm font-semibold text-slate-600"
+            >
+              正式換月（待你明確確認）
+            </button>
+          </article>
+        </section>
+
+        <section className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-bold text-slate-900">安全流程控制</h2>
+          <p className="mt-1 text-sm text-slate-500">先預覽，再驗證；如中途失敗可釋放鎖並進入恢復。</p>
+
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => void callRollover("preview")}
+              disabled={rolloverBusy}
+              className="rounded-xl bg-cyan-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              {rolloverBusy ? "執行中…" : "1) 唯讀預覽"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void callRollover("verify")}
+              disabled={rolloverBusy}
+              className="rounded-xl border border-cyan-300 bg-cyan-50 px-4 py-2 text-sm font-semibold text-cyan-700 disabled:opacity-50"
+            >
+              2) 安全驗證
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void callRollover("recover")}
+              disabled={rolloverBusy}
+              className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 disabled:opacity-50"
+            >
+              異常恢復（釋放鎖）
+            </button>
           </div>
-          {error && <p role="alert" style={{ color: "#b91c1c" }}>{error}</p>}
-          {loaded && (
-            archives.length === 0 ? <p style={{ color: "#64748b" }}>目前沒有查到歷史月份。</p> :
-            <div style={{ overflowX: "auto", marginTop: 18 }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
-                <thead><tr style={{ borderBottom: "1px solid #cbd5e1" }}><th style={{ padding: 12 }}>月份</th><th style={{ padding: 12 }}>封存狀態</th><th style={{ padding: 12 }}>驗證狀態</th><th style={{ padding: 12 }}>歷史副本</th></tr></thead>
-                <tbody>
-                  {archives.map((entry, index) => {
-                    const id = entry.archiveSpreadsheetId || entry.spreadsheetId;
-                    const url = safeSheetUrl(entry.archiveUrl || entry.reportUrl, id);
-                    return <tr key={`${entry.id || entry.month || "month"}-${index}`} style={{ borderBottom: "1px solid #e2e8f0" }}>
-                      <td style={{ padding: 12 }}>{entry.month || entry.id || "未命名"}</td>
-                      <td style={{ padding: 12 }}>{entry.archived === true ? "已封存" : "尚未確認"}</td>
-                      <td style={{ padding: 12 }}>{entry.verified === true ? "已標記驗證" : "未驗證"}</td>
-                      <td style={{ padding: 12 }}>{url ? <a href={url} target="_blank" rel="noopener noreferrer" style={{ color: "#2563eb" }}>開啟副本</a> : "無連結"}</td>
-                    </tr>;
-                  })}
-                </tbody>
-              </table>
+
+          <div className="mt-4">
+            <label className="block text-sm font-medium text-slate-700">正式執行確認文字</label>
+            <input
+              value={confirmationInput}
+              onChange={(event) => setConfirmationInput(event.target.value)}
+              placeholder={requiredConfirmation}
+              className="mt-1 w-full rounded-xl border border-slate-200 px-4 py-2 text-sm outline-none focus:border-cyan-500"
+            />
+            <p className="mt-2 text-xs text-slate-500">
+              正式執行需輸入：{requiredConfirmation}。目前按鈕保持停用，等待你明確下令後才會啟用。
+            </p>
+          </div>
+
+          {rolloverError ? (
+            <p className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{rolloverError}</p>
+          ) : null}
+
+          {rolloverResult ? (
+            <div className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <p className="text-sm font-semibold text-slate-900">目前階段：{rolloverResult.action || "-"}</p>
+              <p className="text-xs text-slate-600">operationId：{rolloverResult.operationId || "-"}</p>
+              <p className="text-xs text-slate-600">{rolloverResult.message || "已取得流程結果。"}</p>
+
+              {rolloverResult.monthCounts ? (
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="rounded-lg bg-white p-3 text-xs">11 月列數：{rolloverResult.monthCounts.targetMonthRows}</div>
+                  <div className="rounded-lg bg-white p-3 text-xs">12 月列數：{rolloverResult.monthCounts.nextMonthRows}</div>
+                  <div className="rounded-lg bg-white p-3 text-xs">不明日期列：{rolloverResult.monthCounts.unknownRows}</div>
+                  <div className="rounded-lg bg-white p-3 text-xs">疑似重複列：{rolloverResult.monthCounts.duplicateCandidates}</div>
+                </div>
+              ) : null}
+
+              {rolloverResult.checks && rolloverResult.checks.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[760px] text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="px-2 py-2">檢查項目</th>
+                        <th className="px-2 py-2">預期</th>
+                        <th className="px-2 py-2">實際</th>
+                        <th className="px-2 py-2">狀態</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rolloverResult.checks.map((item) => (
+                        <tr key={item.id} className="border-b border-slate-100">
+                          <td className="px-2 py-2 font-medium text-slate-800">{item.label}</td>
+                          <td className="px-2 py-2 text-slate-600">{item.expected || "-"}</td>
+                          <td className="px-2 py-2 text-slate-600">{item.actual || "-"}</td>
+                          <td className="px-2 py-2">
+                            <span className={`rounded-full px-2 py-1 font-semibold ${statusClass(item.status)}`}>
+                              {item.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+
+              {rolloverResult.warnings && rolloverResult.warnings.length > 0 ? (
+                <ul className="list-disc space-y-1 pl-5 text-xs text-amber-800">
+                  {rolloverResult.warnings.map((warning, index) => (
+                    <li key={`${warning}-${index}`}>{warning}</li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
+          ) : null}
+        </section>
+
+        <section className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">歷史封存清單</h2>
+              <p className="mt-1 text-sm text-slate-500">提供月份搜尋與狀態篩選，僅查詢不執行變更。</p>
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <input
+                value={monthKeyword}
+                onChange={(event) => setMonthKeyword(event.target.value)}
+                placeholder="搜尋月份，例如 2026-11"
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm outline-none focus:border-cyan-500"
+              />
+
+              <select
+                value={statusFilter}
+                onChange={(event) => setStatusFilter(event.target.value as "all" | "archived" | "pending")}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm outline-none focus:border-cyan-500"
+              >
+                <option value="all">全部狀態</option>
+                <option value="archived">已封存</option>
+                <option value="pending">待處理</option>
+              </select>
+            </div>
+          </div>
+
+          {error ? (
+            <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              {error}
+            </p>
+          ) : null}
+
+          {loaded ? (
+            filteredArchives.length === 0 ? (
+              <p className="mt-4 text-sm text-slate-500">目前沒有符合條件的歷史月份。</p>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[700px] text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500">
+                      <th className="px-3 py-2 font-semibold">月份</th>
+                      <th className="px-3 py-2 font-semibold">封存狀態</th>
+                      <th className="px-3 py-2 font-semibold">驗證狀態</th>
+                      <th className="px-3 py-2 font-semibold">歷史副本</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredArchives.map((entry, index) => {
+                      const id = entry.archiveSpreadsheetId || entry.spreadsheetId;
+                      const url = safeSheetUrl(entry.archiveUrl || entry.reportUrl, id);
+                      return (
+                        <tr key={`${entry.id || entry.month || "month"}-${index}`} className="border-b border-slate-100">
+                          <td className="px-3 py-3">{entry.month || entry.id || "未命名"}</td>
+                          <td className="px-3 py-3">
+                            <span
+                              className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                                entry.archived ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"
+                              }`}
+                            >
+                              {entry.archived ? "已封存" : "待確認"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3">{entry.verified ? "已驗證" : "未驗證"}</td>
+                          <td className="px-3 py-3">
+                            {url ? (
+                              <a href={url} target="_blank" rel="noopener noreferrer" className="font-semibold text-cyan-700 hover:underline">
+                                開啟副本
+                              </a>
+                            ) : (
+                              "無連結"
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : (
+            <p className="mt-4 text-sm text-slate-500">尚未查詢封存清單。</p>
           )}
         </section>
 
-        <section style={{ ...card, marginTop: 18, borderLeft: "4px solid #eab308" }}>
-          <h2 style={{ marginTop: 0 }}>換月前安全檢查</h2>
-          <p style={{ color: "#475569", marginBottom: 0 }}>必須確認後結交易、會員集點、LINE 通知及報表副本一致，才能在未來版本啟用正式換月。此頁沒有清空、重新入帳或修改 Firestore 的操作。</p>
+        <section className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+          <h2 className="text-lg font-bold text-amber-900">換月前安全檢查</h2>
+          <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-amber-900">
+            <li>先確認 2026-11 交易完整且不含 2026-12 訂單。</li>
+            <li>日期不明、混合月份、疑似重複交易必須阻擋。</li>
+            <li>保留原 Spreadsheet ID、公式、格式與下拉選單。</li>
+            <li>正式封存前必須先預覽、比對、驗證並由管理員確認影響範圍。</li>
+          </ul>
         </section>
       </div>
-    </main>
+    </AdminShell>
   );
 }

@@ -8,6 +8,7 @@ import {
   Timestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import AdminShell from "@/components/admin/AdminShell";
 
 type PostpaidCustomer = {
   id: string;
@@ -22,16 +23,6 @@ type PostpaidCustomer = {
   status: string;
   updatedAt?: Timestamp;
 };
-
-const menuItems = [
-  { name: "營運總覽", href: "/" },
-  { name: "調度與財務", href: "/analytics" },
-  { name: "會員管理", href: "/members" },
-  { name: "集點紀錄", href: "/points" },
-  { name: "後結帳務", href: "/postpaid" },
-  { name: "一鍵報表對帳", href: "/postpaid/reconcile" },
-  { name: "乘車金管理", href: "/credits" },
-];
 
 function formatMoney(value: number) {
   return `NT$ ${Number(value || 0).toLocaleString("zh-TW")}`;
@@ -351,102 +342,8 @@ export default function PostpaidPage() {
   const realtimeConnected = customerConnected;
 
   return (
-    <main className="min-h-screen bg-[#f4f7fb] text-slate-900">
-      <div className="flex min-h-screen">
-
-        {/* ===================================================
-            左側選單
-        =================================================== */}
-        <aside className="hidden w-64 shrink-0 flex-col bg-[#0f1b2d] px-5 py-6 text-white lg:flex">
-
-          <div className="flex items-center gap-3 px-2">
-
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-500 text-xl shadow-lg">
-              🚕
-            </div>
-
-            <div>
-              <p className="text-lg font-bold">
-                維尼車隊
-              </p>
-
-              <p className="text-xs text-slate-400">
-                營運管理系統
-              </p>
-            </div>
-
-          </div>
-
-          <nav className="mt-10 space-y-2">
-
-            {menuItems.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium transition ${
-                  item.href === "/postpaid"
-                    ? "bg-blue-500 text-white"
-                    : "text-slate-400 hover:bg-white/5 hover:text-white"
-                }`}
-              >
-                <span>
-                  {item.name}
-                </span>
-              </Link>
-            ))}
-
-          </nav>
-
-          {/* 即時連線狀態 */}
-
-          <div className="mt-auto rounded-2xl border border-white/10 bg-white/5 p-4">
-
-            <div className="flex items-center gap-2">
-
-              <span
-                className={`h-2.5 w-2.5 rounded-full ${
-                  realtimeConnected
-                    ? "bg-emerald-400"
-                    : "bg-amber-400"
-                }`}
-              />
-
-              <p className="text-sm font-bold">
-
-                {realtimeConnected
-                  ? "即時連線中"
-                  : "正在連線"}
-
-              </p>
-
-            </div>
-
-            <p className="mt-2 text-xs text-slate-400">
-
-              Firestore 後結客戶即時監控
-
-            </p>
-
-            <p className="mt-1 text-xs text-slate-500">
-
-              最後同步：
-              {formatRealtimeClock(
-                lastUpdated
-              )}
-
-            </p>
-
-          </div>
-
-        </aside>
-
-        {/* ===================================================
-            主內容
-        =================================================== */}
-
-        <section className="min-w-0 flex-1">
-
-          <div className="mx-auto max-w-7xl px-5 py-6 md:px-8 md:py-8">
+    <AdminShell>
+      <div className="mx-auto max-w-7xl px-5 py-6 md:px-8 md:py-8">
 
             {/* =================================================
                 頁面標題
@@ -1019,12 +916,7 @@ export default function PostpaidPage() {
 
             </section>
 
-          </div>
-
-        </section>
-
       </div>
-
-    </main>
+    </AdminShell>
   );
 }

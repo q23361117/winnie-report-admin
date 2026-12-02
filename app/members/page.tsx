@@ -10,6 +10,8 @@ import {
   Timestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import AdminShell from "@/components/admin/AdminShell";
+import AdminPageHeader from "@/components/admin/AdminPageHeader";
 
 type Member = {
   memberCode: string;
@@ -120,103 +122,38 @@ export default function MembersPage() {
   );
 
   return (
-    <main className="min-h-screen bg-[#f4f7fb] text-slate-900">
-      <div className="flex min-h-screen">
-        <aside className="hidden w-64 shrink-0 bg-[#0f1b2d] px-5 py-6 text-white lg:block">
-          <div className="flex items-center gap-3 px-2">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-500">
-              🚕
+    <AdminShell>
+      <div className="mx-auto max-w-7xl px-5 py-7 md:px-8">
+        <AdminPageHeader
+          section="會員與乘車金"
+          title="會員管理"
+          description="管理會員基本資料、集點與乘車金。"
+          actions={
+            <div className="flex flex-wrap items-center gap-3">
+              <Link
+                href="/members/reconcile"
+                prefetch={false}
+                className="inline-flex items-center justify-center rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-700"
+              >
+                會員一鍵對帳
+              </Link>
+              <button
+                type="button"
+                onClick={() => void loadMembers()}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-600 shadow-sm transition hover:bg-slate-50"
+              >
+                重新整理
+              </button>
+
+              <Link
+                href="/members/new"
+                className="rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700"
+              >
+                ＋ 新增會員
+              </Link>
             </div>
-
-            <div>
-              <p className="text-lg font-bold">維尼車隊</p>
-              <p className="text-xs text-slate-400">營運管理系統</p>
-            </div>
-          </div>
-
-          <nav className="mt-10 space-y-2">
-            <Link
-              href="/"
-              className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-            >
-              ▦　營運總覽
-            </Link>
-
-            <Link
-              href="/analytics"
-              className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-            >
-              ◫　調度與財務
-            </Link>
-
-            <Link
-              href="/members"
-              className="block rounded-xl bg-blue-500 px-4 py-3 text-sm font-medium text-white shadow-lg"
-            >
-              ♙　會員管理
-            </Link>
-
-            <Link
-              href="/points"
-              className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-            >
-              ☆　集點紀錄
-            </Link>
-
-            <Link
-              href="/members/reconcile"
-              prefetch={false}
-              className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-            >
-              ▤　會員一鍵對帳
-            </Link>
-            
-                        <Link
-              href="/credits"
-              className="block rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-white"
-            >
-              ▭　乘車金管理
-            </Link>
-          </nav>
-        </aside>
-
-        <section className="min-w-0 flex-1">
-          <div className="mx-auto max-w-7xl px-5 py-7 md:px-8">
-            <header className="mb-7 flex flex-col justify-between gap-4 md:flex-row md:items-center">
-              <div>
-                <p className="text-sm font-semibold text-blue-600">會員中心</p>
-
-                <h1 className="mt-1 text-3xl font-bold">會員管理</h1>
-
-                <p className="mt-2 text-sm text-slate-500">
-                  管理會員基本資料、集點與乘車金。
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <Link
-                  href="/members/reconcile"
-                  prefetch={false}
-                  className="inline-flex items-center justify-center rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-700"
-                >
-                  會員一鍵對帳
-                </Link>
-                <button
-                  type="button"
-                  onClick={() => void loadMembers()}
-                  className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-600 shadow-sm transition hover:bg-slate-50"
-                >
-                  重新整理
-                </button>
-
-                <Link
-                  href="/members/new"
-                  className="rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700"
-                >
-                  ＋ 新增會員
-                </Link>
-              </div>
-            </header>
+          }
+        />
 
             <section className="grid gap-4 md:grid-cols-3">
               <SummaryCard
@@ -364,10 +301,8 @@ export default function MembersPage() {
                 )}
               </div>
             </section>
-          </div>
-        </section>
       </div>
-    </main>
+    </AdminShell>
   );
 }
 

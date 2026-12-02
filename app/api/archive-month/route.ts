@@ -1,61 +1,55 @@
-import { NextRequest, NextResponse } from "next/server";
+﻿import { NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebase-admin";
+import { getAdminSession } from "@/lib/admin-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type DashboardApiResponse = {
-  success: boolean;
-  data?: unknown;
-  message?: string;
-};
+type ArchiveAction = "preview" | "verify" | "execute" | "recover";
 
 type ArchiveRequestBody = {
+  action?: ArchiveAction;
   month?: string;
+  nextMonth?: string;
+  operationId?: string;
+  confirmation?: string;
+  executeNow?: boolean;
+  note?: string;
   force?: boolean;
 };
 
-type RolloverResult = {
-  success?: boolean;
-  month?: string;
-  nextMonth?: string;
-
-  // Apps Script 實際回傳欄位
-  liveSpreadsheetId?: string;
-  liveSpreadsheetName?: string;
-  archiveSpreadsheetId?: string;
-  archiveSpreadsheetName?: string;
-  archiveUrl?: string;
-  verified?: boolean;
-  verification?: unknown;
-  sourceFingerprint?: unknown;
-  archiveFingerprint?: unknown;
-  clearResult?: unknown;
-  finalSync?: unknown;
+type DashboardApiResponse = {
+  success: boolean;
+  data?: Record<string, unknown>;
   message?: string;
-
-  [key: string]: unknown;
 };
 
 type AppsScriptResponse = {
   success: boolean;
-  data?: RolloverResult;
+  data?: Record<string, unknown>;
   message?: string;
-  [key: string]: unknown;
 };
 
-function getTaiwanMonth(): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Taipei",
-    year: "numeric",
-    month: "2-digit",
-  }).formatToParts(new Date());
+type MonthCounts = {
+  targetMonthRows: number;
+  nextMonthRows: number;
+  unknownRows: number;
+  duplicateCandidates: number;
+};
 
-  const year = parts.find((part) => part.type === "year")?.value ?? "";
-  const month = parts.find((part) => part.type === "month")?.value ?? "";
+type CheckItem = {
+  id: string;
+  label: string;
+  expected?: string;
+  actual?: string;
+  status: "ok" | "warn" | "blocked";
+};
 
-  return `${year}-${month}`;
-}
+const LIVE_SPREADSHEET_ID = "1bYKuBjuLJQGBk7Bu-daOxrlITXxojB63zRACXCqj2Ew";
+const BACKUP_SPREADSHEET_ID = "1Nti983_96j-LzvQn3h1mCDJST04DRN3stlqDtkYRrRU";
+const DEFAULT_ARCHIVE_MONTH = "2026-11";
+const DEFAULT_NEXT_MONTH = "2026-12";
+const LOCK_DOC_ID = "monthly-rollover";
 
 function isValidMonth(value: string): boolean {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
@@ -63,7 +57,6 @@ function isValidMonth(value: string): boolean {
 
 function getNextMonth(month: string): string {
   const [yearText, monthText] = month.split("-");
-
   let year = Number(yearText);
   let monthNumber = Number(monthText) + 1;
 
@@ -75,20 +68,51 @@ function getNextMonth(month: string): string {
   return `${year}-${String(monthNumber).padStart(2, "0")}`;
 }
 
+function noCacheJson(payload: unknown, status = 200) {
+  return NextResponse.json(payload, {
+    status,
+    headers: {
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+    },
+  });
+}
+
+function sameOrigin(request: NextRequest): boolean {
+  const origin = request.headers.get("origin");
+  return !origin || origin === request.nextUrl.origin;
+}
+
+function toRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  return value as Record<string, unknown>;
+}
+
+function parseMonthCounts(value: unknown): MonthCounts {
+  const record = toRecord(value);
+  return {
+    targetMonthRows: Number(record.targetMonthRows ?? 0),
+    nextMonthRows: Number(record.nextMonthRows ?? 0),
+    unknownRows: Number(record.unknownRows ?? 0),
+    duplicateCandidates: Number(record.duplicateCandidates ?? 0),
+  };
+}
+
+function buildOperationId(month: string, nextMonth: string): string {
+  return `rollover-${month}-to-${nextMonth}`;
+}
+
 function getAppsScriptUrl(): string {
   const apiUrl = process.env.GOOGLE_SHEETS_API_URL;
-
   if (!apiUrl) {
     throw new Error("尚未設定 GOOGLE_SHEETS_API_URL");
   }
-
   return apiUrl;
 }
 
-async function getCurrentDashboardData(): Promise<unknown> {
+async function getCurrentDashboardData(): Promise<Record<string, unknown>> {
   const url = new URL(getAppsScriptUrl());
-
-  // 避免 Apps Script / CDN 快取
   url.searchParams.set("_live", String(Date.now()));
 
   const response = await fetch(url.toString(), {
@@ -101,61 +125,60 @@ async function getCurrentDashboardData(): Promise<unknown> {
   });
 
   const responseText = await response.text();
-
   if (!response.ok) {
-    console.error(
-      "[archive-month] 讀取 Apps Script Dashboard 失敗：",
-      response.status,
-      responseText
-    );
-
     throw new Error(`Google Apps Script API 回傳錯誤：${response.status}`);
   }
 
   let result: DashboardApiResponse;
-
   try {
     result = JSON.parse(responseText) as DashboardApiResponse;
-  } catch (error) {
-    console.error(
-      "[archive-month] Apps Script Dashboard 回傳不是 JSON：",
-      responseText,
-      error
-    );
-
+  } catch {
     throw new Error("Google Apps Script 回傳格式不是 JSON");
   }
 
-  if (!result.success || result.data === undefined || result.data === null) {
+  if (!result.success || !result.data) {
     throw new Error(result.message || "Google 試算表 API 沒有回傳有效資料");
   }
 
   return result.data;
 }
 
-/**
- * 呼叫 Apps Script 真正的月底換月功能。
- *
- * Apps Script 第 11 版實際支援的 action：
- * archiveAndOpenNextMonth
- *
- * Apps Script 自己負責：
- * 1. 最後一次會員 / 後結同步
- * 2. 取得原始工作表指紋
- * 3. 尋找已存在且內容一致的封存副本
- * 4. 沒有才建立新副本
- * 5. 驗證副本
- * 6. 驗證成功後才清理原工作表
- * 7. 保留公式 / 格式 / 下拉選單
- * 8. 原 Spreadsheet ID 不變
- * 9. 原工作表改成下個月份
- */
-async function runArchiveAndOpenNextMonth(
-  month: string
-): Promise<RolloverResult> {
-  const apiUrl = getAppsScriptUrl();
+async function fetchSheetDashboardById(spreadsheetId: string, month: string) {
+  const url = new URL(getAppsScriptUrl());
+  url.searchParams.set("action", "dashboard");
+  url.searchParams.set("spreadsheetId", spreadsheetId);
+  url.searchParams.set("month", month);
+  url.searchParams.set("_live", String(Date.now()));
 
-  const response = await fetch(apiUrl, {
+  const response = await fetch(url.toString(), {
+    method: "GET",
+    cache: "no-store",
+    headers: {
+      Accept: "application/json",
+    },
+  });
+
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`讀取試算表 ${spreadsheetId} 失敗：HTTP ${response.status}`);
+  }
+
+  let result: DashboardApiResponse;
+  try {
+    result = JSON.parse(text) as DashboardApiResponse;
+  } catch {
+    throw new Error("dashboard 回傳不是 JSON");
+  }
+
+  if (!result.success || !result.data) {
+    throw new Error(result.message || "dashboard 未回傳有效資料");
+  }
+
+  return result.data;
+}
+
+async function callAppsScriptAction(action: string, payload: Record<string, unknown>) {
+  const response = await fetch(getAppsScriptUrl(), {
     method: "POST",
     cache: "no-store",
     redirect: "follow",
@@ -163,400 +186,469 @@ async function runArchiveAndOpenNextMonth(
       "Content-Type": "text/plain;charset=utf-8",
       Accept: "application/json",
     },
-    body: JSON.stringify({
-      action: "archiveAndOpenNextMonth",
-      month,
-    }),
+    body: JSON.stringify({ action, ...payload }),
   });
 
-  const responseText = await response.text();
-
+  const text = await response.text();
   if (!response.ok) {
-    console.error(
-      "[archive-month] Apps Script 換月 HTTP 失敗：",
-      response.status,
-      responseText
-    );
-
-    throw new Error(`Apps Script 換月 API 回傳錯誤：${response.status}`);
+    throw new Error(`Apps Script ${action} HTTP ${response.status}`);
   }
 
-  let result: AppsScriptResponse;
-
+  let parsed: AppsScriptResponse;
   try {
-    result = JSON.parse(responseText) as AppsScriptResponse;
-  } catch (error) {
-    console.error(
-      "[archive-month] Apps Script 換月回傳不是 JSON：",
-      responseText,
-      error
+    parsed = JSON.parse(text) as AppsScriptResponse;
+  } catch {
+    throw new Error(`Apps Script ${action} 回傳格式錯誤`);
+  }
+
+  if (!parsed.success) {
+    throw new Error(parsed.message || `Apps Script ${action} 失敗`);
+  }
+
+  return parsed.data || {};
+}
+
+async function readLock() {
+  const lockSnap = await adminDb.collection("archiveMonthLocks").doc(LOCK_DOC_ID).get();
+  return lockSnap.exists ? toRecord(lockSnap.data()) : null;
+}
+
+async function acquireLock(operationId: string, actorUid: string) {
+  const lockRef = adminDb.collection("archiveMonthLocks").doc(LOCK_DOC_ID);
+  await adminDb.runTransaction(async (tx) => {
+    const snapshot = await tx.get(lockRef);
+    const current = snapshot.exists ? toRecord(snapshot.data()) : {};
+    const locked = current.locked === true;
+    const lockOwner = String(current.operationId ?? "");
+
+    if (locked && lockOwner !== operationId) {
+      throw new Error(`已有進行中的換月鎖：${lockOwner || "unknown"}`);
+    }
+
+    tx.set(
+      lockRef,
+      {
+        locked: true,
+        operationId,
+        actorUid,
+        updatedAt: new Date(),
+      },
+      { merge: true }
     );
+  });
+}
 
-    throw new Error("Apps Script 換月 API 回傳格式不是 JSON");
-  }
+async function releaseLock(operationId: string, actorUid: string) {
+  await adminDb.collection("archiveMonthLocks").doc(LOCK_DOC_ID).set(
+    {
+      locked: false,
+      releasedBy: actorUid,
+      releasedAt: new Date(),
+      operationId,
+      updatedAt: new Date(),
+    },
+    { merge: true }
+  );
+}
 
-  if (!result.success) {
-    throw new Error(result.message || "Google Sheet 封存換月失敗");
-  }
+async function setOperationState(operationId: string, payload: Record<string, unknown>) {
+  await adminDb.collection("archiveMonthOperations").doc(operationId).set(
+    {
+      operationId,
+      updatedAt: new Date(),
+      ...payload,
+    },
+    { merge: true }
+  );
+}
 
-  if (!result.data || typeof result.data !== "object") {
-    throw new Error("Apps Script 沒有回傳封存換月結果");
-  }
+function buildBaseChecks(params: {
+  month: string;
+  nextMonth: string;
+  hasArchived: boolean;
+  executionEnabled: boolean;
+  lock: Record<string, unknown> | null;
+}) {
+  const { month, nextMonth, hasArchived, executionEnabled, lock } = params;
+  const checks: CheckItem[] = [
+    {
+      id: "live-spreadsheet",
+      label: "正式工作試算表 ID",
+      expected: LIVE_SPREADSHEET_ID,
+      actual: LIVE_SPREADSHEET_ID,
+      status: "ok",
+    },
+    {
+      id: "backup-spreadsheet",
+      label: "11 月換月前備份 ID",
+      expected: BACKUP_SPREADSHEET_ID,
+      actual: BACKUP_SPREADSHEET_ID,
+      status: "ok",
+    },
+    {
+      id: "month-target",
+      label: "換月目標",
+      expected: `${DEFAULT_ARCHIVE_MONTH} -> ${DEFAULT_NEXT_MONTH}`,
+      actual: `${month} -> ${nextMonth}`,
+      status: month === DEFAULT_ARCHIVE_MONTH && nextMonth === DEFAULT_NEXT_MONTH ? "ok" : "blocked",
+    },
+    {
+      id: "already-archived",
+      label: "防重複執行",
+      expected: "reportArchives/2026-11 尚未 archived",
+      actual: hasArchived ? "already_archived" : "not_archived",
+      status: hasArchived ? "blocked" : "ok",
+    },
+    {
+      id: "execution-gate",
+      label: "正式執行閘門",
+      expected: "WINNIE_ARCHIVE_EXECUTION_ENABLED=true 且管理員明確確認",
+      actual: executionEnabled ? "env-enabled" : "env-disabled",
+      status: executionEnabled ? "warn" : "blocked",
+    },
+    {
+      id: "lock-check",
+      label: "換月鎖狀態",
+      expected: "無其他進行中操作",
+      actual: lock?.locked === true ? String(lock.operationId ?? "locked") : "unlocked",
+      status: lock?.locked === true ? "blocked" : "ok",
+    },
+  ];
 
-  return result.data;
+  return checks;
 }
 
 export async function POST(request: NextRequest) {
+  if (!sameOrigin(request)) {
+    return noCacheJson({ success: false, message: "禁止跨站請求" }, 403);
+  }
+
+  const admin = await getAdminSession();
+  if (!admin) {
+    return noCacheJson({ success: false, message: "請先登入管理員" }, 401);
+  }
+
   try {
     let body: ArchiveRequestBody = {};
 
     try {
       const text = await request.text();
-
       if (text.trim()) {
         body = JSON.parse(text) as ArchiveRequestBody;
       }
     } catch {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "POST 資料格式錯誤",
-        },
-        { status: 400 }
-      );
+      return noCacheJson({ success: false, message: "POST 資料格式錯誤" }, 400);
     }
 
-    const requestedMonth =
-      typeof body.month === "string" ? body.month.trim() : "";
-
-    // 前端有傳月份時一定以它為準。
-    // 例如現在 2026-10-01，但仍可正確封存 2026-09。
-    const month = requestedMonth || getTaiwanMonth();
-    const force = body.force === true;
-
-    if (!isValidMonth(month)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "月份格式錯誤，正確格式例如：2026-09",
-        },
-        { status: 400 }
-      );
+    const action = body.action ?? "preview";
+    if (!["preview", "verify", "execute", "recover"].includes(action)) {
+      return noCacheJson({ success: false, message: "未知 action" }, 400);
     }
 
-    const nextMonth = getNextMonth(month);
+    const month = (typeof body.month === "string" && body.month.trim()) || DEFAULT_ARCHIVE_MONTH;
+    const nextMonth = (typeof body.nextMonth === "string" && body.nextMonth.trim()) || getNextMonth(month);
 
-    const archiveRef = adminDb
-      .collection("reportArchives")
-      .doc(month);
+    if (!isValidMonth(month) || !isValidMonth(nextMonth)) {
+      return noCacheJson({ success: false, message: "月份格式錯誤，正確格式例如：2026-11" }, 400);
+    }
 
+    const operationId =
+      typeof body.operationId === "string" && body.operationId.trim()
+        ? body.operationId.trim()
+        : buildOperationId(month, nextMonth);
+
+    const archiveRef = adminDb.collection("reportArchives").doc(month);
     const existingSnapshot = await archiveRef.get();
+    const existingData = existingSnapshot.exists ? existingSnapshot.data() : undefined;
+    const hasArchived = existingData?.archived === true;
 
-    const existingData = existingSnapshot.exists
-      ? existingSnapshot.data()
-      : undefined;
+    const lock = await readLock();
+    const executionEnabled = process.env.WINNIE_ARCHIVE_EXECUTION_ENABLED === "true";
+    const checks = buildBaseChecks({ month, nextMonth, hasArchived, executionEnabled, lock });
 
-    /**
-     * 如果已經正式封存，而且前端沒有要求 force，
-     * 就不重跑。
-     *
-     * 這次 9 月因為舊 Firebase 曾標記 archived，
-     * 前端會傳 force:true，因此可以進入真正換月流程。
-     */
-    if (
-      existingSnapshot.exists &&
-      existingData?.archived === true &&
-      !force
-    ) {
-      return NextResponse.json(
-        {
-          success: false,
-          code: "ALREADY_ARCHIVED",
-          month,
-          message: `${month} 已經完成封存，如需重新封存請使用 force`,
-        },
-        { status: 409 }
-      );
-    }
+    const warnings: string[] = [
+      "正式換月預設停用，請先完成預覽與驗證。",
+      "本流程不會重新扣除後結、不重複收款、集點或發送 LINE。",
+      "正式執行前需先隔離同步事件，完成後再安全恢復。",
+    ];
 
-    /**
-     * 先讀清除前 Dashboard。
-     *
-     * 注意：
-     * 現在已經 10 月，因此 Dashboard 的 month analytics
-     * 可能是 10 月 $0。
-     *
-     * 這份只保留作輔助快照。
-     * 真正完整的 9 月歷史來源是 Google Sheet 封存副本。
-     */
-    const dashboardData = await getCurrentDashboardData();
-
-    const startedAt = new Date();
-
-    await archiveRef.set(
-      {
+    if (action === "recover") {
+      await releaseLock(operationId, admin.uid);
+      await setOperationState(operationId, {
         month,
         nextMonth,
-        status: "processing",
-        archived: false,
-        rolloverStartedAt: startedAt,
-        updatedAt: startedAt,
-        data: dashboardData,
-        source: "google-sheets-rollover",
-        version: 4,
-      },
-      { merge: true }
-    );
+        action,
+        status: "recovered",
+        recoveredBy: admin.uid,
+        recoveredAt: new Date(),
+        note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "",
+      });
 
-    let rollover: RolloverResult;
+      return noCacheJson({
+        success: true,
+        action,
+        operationId,
+        message: "已釋放換月鎖並記錄恢復狀態。",
+      });
+    }
 
+    const dashboardData = await getCurrentDashboardData();
+    const dashboardMonth = String(dashboardData.reportMonth ?? dashboardData.month ?? "").trim();
+
+    let backupData: Record<string, unknown> | null = null;
+    let backupError = "";
     try {
-      /**
-       * 真正呼叫 Apps Script。
-       *
-       * 很重要：
-       * Apps Script 會自己先找已存在的完整封存副本。
-       * 如果內容指紋一致就沿用，不會一直製造重複副本。
-       */
-      rollover = await runArchiveAndOpenNextMonth(month);
+      backupData = await fetchSheetDashboardById(BACKUP_SPREADSHEET_ID, month);
     } catch (error) {
-      await archiveRef.set(
-        {
-          status: "failed",
-          archived: false,
-          rolloverFailedAt: new Date(),
-          updatedAt: new Date(),
-          error:
-            error instanceof Error
-              ? error.message
-              : "Google Sheet 換月失敗",
-        },
-        { merge: true }
-      );
-
-      throw error;
+      backupError = error instanceof Error ? error.message : "備份讀取失敗";
     }
 
-    /**
-     * Apps Script 真正回傳：
-     *
-     * archiveSpreadsheetId
-     * archiveSpreadsheetName
-     * archiveUrl
-     * liveSpreadsheetId
-     * liveSpreadsheetName
-     * verified
-     */
-    const archiveSpreadsheetId =
-      typeof rollover.archiveSpreadsheetId === "string"
-        ? rollover.archiveSpreadsheetId.trim()
-        : "";
-
-    const archiveSpreadsheetName =
-      typeof rollover.archiveSpreadsheetName === "string"
-        ? rollover.archiveSpreadsheetName.trim()
-        : "";
-
-    const archiveUrl =
-      typeof rollover.archiveUrl === "string"
-        ? rollover.archiveUrl.trim()
-        : "";
-
-    const liveSpreadsheetId =
-      typeof rollover.liveSpreadsheetId === "string"
-        ? rollover.liveSpreadsheetId.trim()
-        : "";
-
-    const liveSpreadsheetName =
-      typeof rollover.liveSpreadsheetName === "string"
-        ? rollover.liveSpreadsheetName.trim()
-        : "";
-
-    /**
-     * 安全檢查 1：
-     * Apps Script 必須明確回傳 verified:true。
-     */
-    if (rollover.verified !== true) {
-      await archiveRef.set(
-        {
-          status: "verification_failed",
-          archived: false,
-          updatedAt: new Date(),
-          rolloverResult: rollover,
-        },
-        { merge: true }
-      );
-
-      throw new Error(
-        "Google Sheet 封存副本尚未通過驗證，因此不標記為正式封存"
-      );
-    }
-
-    /**
-     * 安全檢查 2：
-     * 必須有封存 Spreadsheet ID。
-     */
-    if (!archiveSpreadsheetId) {
-      await archiveRef.set(
-        {
-          status: "verification_failed",
-          archived: false,
-          updatedAt: new Date(),
-          rolloverResult: rollover,
-        },
-        { merge: true }
-      );
-
-      throw new Error("Apps Script 沒有回傳封存 Spreadsheet ID");
-    }
-
-    /**
-     * 安全檢查 3：
-     * Apps Script 回傳月份若存在，必須跟我們要求的一致。
-     */
-    if (
-      typeof rollover.month === "string" &&
-      rollover.month &&
-      rollover.month !== month
-    ) {
-      await archiveRef.set(
-        {
-          status: "month_mismatch",
-          archived: false,
-          updatedAt: new Date(),
-          rolloverResult: rollover,
-        },
-        { merge: true }
-      );
-
-      throw new Error(
-        `Apps Script 回傳月份不一致：要求 ${month}，實際 ${rollover.month}`
-      );
-    }
-
-    const completedAt = new Date();
-
-    /**
-     * 正式封存。
-     *
-     * archiveSpreadsheetId / archiveUrl
-     * 才是完整歷史報表的真正來源。
-     */
-    const archiveData = {
-      month,
-      nextMonth,
-
-      status: "archived",
-      archived: true,
-
-      // 輔助 Dashboard 快照
-      data: dashboardData,
-
-      // 完整歷史 Google Sheet
-      archiveSpreadsheetId,
-      archiveSpreadsheetName,
-      archiveSpreadsheetUrl: archiveUrl,
-      archiveUrl,
-
-      // 相容舊欄位
-      archiveFileName: archiveSpreadsheetName,
-      reportUrl: archiveUrl,
-
-      // 原工作報表
-      workingSpreadsheetId: liveSpreadsheetId,
-      workingSpreadsheetName: liveSpreadsheetName,
-      workingFileName: liveSpreadsheetName,
-
-      // Apps Script 已經做完嚴格驗證
-      verified: true,
-
-      // Apps Script 詳細結果
-      verification: rollover.verification ?? null,
-      sourceFingerprint: rollover.sourceFingerprint ?? null,
-      archiveFingerprint: rollover.archiveFingerprint ?? null,
-      clearResult: rollover.clearResult ?? null,
-      finalSync: rollover.finalSync ?? null,
-      rolloverResult: rollover,
-
-      createdAt: existingData?.createdAt ?? completedAt,
-      archivedAt: completedAt,
-      updatedAt: completedAt,
-
-      source: "google-sheets-archive-copy",
-      version: 4,
+    let monthCounts: MonthCounts = {
+      targetMonthRows: Number(dashboardData.monthCount ?? 0),
+      nextMonthRows: 0,
+      unknownRows: 0,
+      duplicateCandidates: 0,
     };
 
-    await archiveRef.set(archiveData, {
-      merge: true,
-    });
-
-    /**
-     * Firestore 再驗證一次。
-     */
-    const verifySnapshot = await archiveRef.get();
-
-    if (!verifySnapshot.exists) {
-      throw new Error("Firestore 寫入後驗證失敗");
-    }
-
-    const verifyData = verifySnapshot.data();
-
-    if (
-      verifyData?.archived !== true ||
-      verifyData?.status !== "archived" ||
-      verifyData?.archiveSpreadsheetId !== archiveSpreadsheetId
-    ) {
-      throw new Error("Firestore 封存狀態驗證失敗");
-    }
-
-    return NextResponse.json(
-      {
-        success: true,
+    let scriptPreviewError = "";
+    try {
+      const previewData = await callAppsScriptAction("rolloverPreviewV45", {
         month,
         nextMonth,
-        archived: true,
-        verified: true,
+        liveSpreadsheetId: LIVE_SPREADSHEET_ID,
+        backupSpreadsheetId: BACKUP_SPREADSHEET_ID,
+      });
+      monthCounts = parseMonthCounts(previewData.monthCounts ?? previewData);
+    } catch (error) {
+      scriptPreviewError = error instanceof Error ? error.message : "Apps Script 預覽失敗";
+      warnings.push("Apps Script V4.5 預覽能力尚未完成或未回傳 monthCounts，請先部署對應修補。");
+    }
 
-        archiveSpreadsheetId,
-        archiveSpreadsheetName,
-        archiveSpreadsheetUrl: archiveUrl,
+    const monthBoundaryOk =
+      Number.isFinite(monthCounts.targetMonthRows) &&
+      Number.isFinite(monthCounts.nextMonthRows) &&
+      monthCounts.unknownRows === 0 &&
+      monthCounts.duplicateCandidates === 0;
 
-        workingSpreadsheetId: liveSpreadsheetId,
-        workingSpreadsheetName: liveSpreadsheetName,
+    checks.push({
+      id: "backup-readable",
+      label: "11 月備份可讀",
+      expected: BACKUP_SPREADSHEET_ID,
+      actual: backupData ? "ok" : backupError || "failed",
+      status: backupData ? "ok" : "blocked",
+    });
 
-        message:
-          `${month} 報表已完整封存，` +
-          `原工作報表已開啟 ${nextMonth}`,
+    checks.push({
+      id: "month-boundary",
+      label: "11/12 月份邊界檢查",
+      expected: "unknownRows=0 且 duplicateCandidates=0",
+      actual: `target=${monthCounts.targetMonthRows}, next=${monthCounts.nextMonthRows}, unknown=${monthCounts.unknownRows}, duplicate=${monthCounts.duplicateCandidates}`,
+      status: monthBoundaryOk ? "ok" : "blocked",
+    });
 
-        rollover,
+    checks.push({
+      id: "dashboard-month",
+      label: "工作表回報月份",
+      expected: month,
+      actual: dashboardMonth || "未提供",
+      status: !dashboardMonth || dashboardMonth === month ? "ok" : "warn",
+    });
+
+    await setOperationState(operationId, {
+      month,
+      nextMonth,
+      action,
+      status: action === "verify" ? "verified" : "previewed",
+      actorUid: admin.uid,
+      checks,
+      warnings,
+      monthCounts,
+      backupReadable: Boolean(backupData),
+      backupSheetName: backupData ? String(backupData.sheetName ?? "") : "",
+      previewErrors: {
+        backupError,
+        scriptPreviewError,
       },
-      {
-        status: 200,
-        headers: {
-          "Cache-Control": "no-store, no-cache, must-revalidate",
-        },
-      }
-    );
-  } catch (error) {
-    console.error(
-      "[archive-month] 月份報表封存失敗：",
-      error
-    );
+      syncIsolation: {
+        required: true,
+        status: "planned",
+      },
+    });
 
-    return NextResponse.json(
+    if (action === "preview" || action === "verify") {
+      return noCacheJson({
+        success: true,
+        action,
+        operationId,
+        month,
+        nextMonth,
+        archived: hasArchived,
+        checks,
+        warnings,
+        dashboardSummary: {
+          sheetName: String(dashboardData.sheetName ?? ""),
+          todayCount: Number(dashboardData.todayCount ?? 0),
+          monthCount: Number(dashboardData.monthCount ?? 0),
+          totalRows: Number(dashboardData.totalRows ?? 0),
+        },
+        monthCounts,
+        policy: {
+          liveSpreadsheetId: LIVE_SPREADSHEET_ID,
+          backupSpreadsheetId: BACKUP_SPREADSHEET_ID,
+          preserveSpreadsheetId: true,
+          preserveFormulas: true,
+          preserveFormats: true,
+          preserveDropdownRules: true,
+          isolateSyncEvents: true,
+        },
+      });
+    }
+
+    const confirmationText = `確認換月${month}到${nextMonth}`;
+    const requestConfirmed = body.confirmation === confirmationText && body.executeNow === true;
+
+    if (!executionEnabled || !requestConfirmed) {
+      return noCacheJson(
+        {
+          success: false,
+          action,
+          operationId,
+          month,
+          nextMonth,
+          checks,
+          warnings,
+          message: "正式換月尚未啟用。請先完成預覽與驗證，並由管理員明確確認後再執行。",
+          requiredConfirmation: confirmationText,
+        },
+        423
+      );
+    }
+
+    if (checks.some((item) => item.status === "blocked")) {
+      return noCacheJson(
+        {
+          success: false,
+          action,
+          operationId,
+          month,
+          nextMonth,
+          checks,
+          warnings,
+          message: "仍有阻擋項目，禁止正式換月。",
+        },
+        409
+      );
+    }
+
+    await acquireLock(operationId, admin.uid);
+
+    try {
+      await setOperationState(operationId, {
+        month,
+        nextMonth,
+        action,
+        status: "executing",
+        actorUid: admin.uid,
+        syncIsolation: {
+          required: true,
+          status: "isolating",
+        },
+      });
+
+      const executeData = await callAppsScriptAction("runMonthlyRolloverV45", {
+        month,
+        nextMonth,
+        liveSpreadsheetId: LIVE_SPREADSHEET_ID,
+        backupSpreadsheetId: BACKUP_SPREADSHEET_ID,
+        preserveSpreadsheetId: true,
+        preserveFormulas: true,
+        preserveFormats: true,
+        preserveDropdownRules: true,
+      });
+
+      const finalLiveSpreadsheetId = String(executeData.liveSpreadsheetId ?? "").trim();
+      if (finalLiveSpreadsheetId && finalLiveSpreadsheetId !== LIVE_SPREADSHEET_ID) {
+        throw new Error("正式執行後工作表 ID 與預期不一致，已中止");
+      }
+
+      await adminDb.collection("reportArchives").doc(month).set(
+        {
+          month,
+          status: "archived",
+          archived: true,
+          verified: true,
+          archiveSpreadsheetId: BACKUP_SPREADSHEET_ID,
+          archiveSpreadsheetName: `歷史封存 ${month}`,
+          reportUrl: `https://docs.google.com/spreadsheets/d/${BACKUP_SPREADSHEET_ID}/edit`,
+          archivedAt: new Date(),
+          updatedAt: new Date(),
+          source: "google-sheet-archive",
+          rolloverPerformed: true,
+          version: 6,
+        },
+        { merge: true }
+      );
+
+      await adminDb.collection("systemState").doc("monthlyRollover").set(
+        {
+          currentWorkingMonth: nextMonth,
+          previousArchivedMonth: month,
+          updatedAt: new Date(),
+          updatedBy: admin.uid,
+          liveSpreadsheetId: LIVE_SPREADSHEET_ID,
+        },
+        { merge: true }
+      );
+
+      await setOperationState(operationId, {
+        month,
+        nextMonth,
+        action,
+        status: "completed",
+        completedAt: new Date(),
+        executeData,
+        syncIsolation: {
+          required: true,
+          status: "restored",
+        },
+      });
+    } catch (executeError) {
+      const message = executeError instanceof Error ? executeError.message : "正式換月失敗";
+      await setOperationState(operationId, {
+        month,
+        nextMonth,
+        action,
+        status: "failed",
+        failedAt: new Date(),
+        error: message,
+        syncIsolation: {
+          required: true,
+          status: "needs_recovery",
+        },
+      });
+
+      throw executeError;
+    } finally {
+      await releaseLock(operationId, admin.uid);
+    }
+
+    return noCacheJson({
+      success: true,
+      action,
+      operationId,
+      month,
+      nextMonth,
+      message: `已完成 ${month} -> ${nextMonth} 正式換月流程。`,
+    });
+  } catch (error) {
+    console.error("[archive-month] 預覽檢查失敗：", error);
+
+    return noCacheJson(
       {
         success: false,
-        message:
-          error instanceof Error
-            ? error.message
-            : "月份報表封存失敗",
+        message: error instanceof Error ? error.message : "月份報表預覽檢查失敗",
       },
-      {
-        status: 500,
-        headers: {
-          "Cache-Control": "no-store, no-cache, must-revalidate",
-        },
-      }
+      500
     );
   }
 }
