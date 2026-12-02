@@ -63,6 +63,20 @@ const BACKUP_11_ID = "1Nti983_96j-LzvQn3h1mCDJST04DRN3stlqDtkYRrRU";
 const TARGET_MONTH = "2026-11";
 const NEXT_MONTH = "2026-12";
 
+function getCurrentTaipeiMonthKey() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+  }).format(new Date());
+}
+
+function formatMonthLabel(month: string) {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match) return month;
+  return `${Number(match[1])} 年 ${Number(match[2])} 月`;
+}
+
 function safeSheetUrl(value: string | undefined, fallbackId?: string) {
   if (value) {
     try {
@@ -193,6 +207,9 @@ export default function MonthlyClosePage() {
 
   const archivedCount = archives.filter((item) => item.archived === true).length;
   const pendingCount = archives.length - archivedCount;
+  const workingMonth = getCurrentTaipeiMonthKey();
+  const pendingArchiveMonth = TARGET_MONTH;
+  const isPendingMonthArchived = archives.some((item) => item.archived === true && String(item.month || item.id || "") === pendingArchiveMonth);
 
   const liveSheetUrl = safeSheetUrl(undefined, LIVE_ID);
   const backupSheetUrl = safeSheetUrl(undefined, BACKUP_11_ID);
@@ -229,8 +246,8 @@ export default function MonthlyClosePage() {
         <section className="mt-5 grid gap-4 lg:grid-cols-3">
           <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <p className="text-sm font-medium text-slate-500">目前工作月份</p>
-            <h2 className="mt-2 text-2xl font-bold text-slate-900">2026 年 11 月</h2>
-            <p className="mt-2 text-sm text-emerald-700">11、12 月目前在同一工作表，需先做月份邊界驗證。</p>
+            <h2 className="mt-2 text-2xl font-bold text-slate-900">{formatMonthLabel(workingMonth)}</h2>
+            <p className="mt-2 text-sm text-emerald-700">目前作業中的正式報表月份（不代表待封存月份已完成）。</p>
             {liveSheetUrl ? (
               <a
                 href={liveSheetUrl}
@@ -244,9 +261,13 @@ export default function MonthlyClosePage() {
           </article>
 
           <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-slate-500">11 月換月前備份</p>
-            <h2 className="mt-2 text-2xl font-bold text-slate-900">必須可讀且可查詢</h2>
-            <p className="mt-2 text-sm text-slate-600">執行前會檢查備份是否可讀，供歷史查詢使用。</p>
+            <p className="text-sm font-medium text-slate-500">待封存月份</p>
+            <h2 className="mt-2 text-2xl font-bold text-slate-900">{formatMonthLabel(pendingArchiveMonth)}</h2>
+            <p className="mt-2 text-sm text-slate-600">
+              {isPendingMonthArchived
+                ? "該月份已標記封存完成；請改以歷史報表查詢。"
+                : "尚未完成封存，正式換月仍維持停用。"}
+            </p>
             {backupSheetUrl ? (
               <a
                 href={backupSheetUrl}
@@ -260,9 +281,9 @@ export default function MonthlyClosePage() {
           </article>
 
           <article className="rounded-2xl border border-amber-200 bg-amber-50 p-5 shadow-sm">
-            <p className="text-sm font-medium text-amber-800">正式執行</p>
-            <h2 className="mt-2 text-2xl font-bold text-amber-900">預設停用</h2>
-            <p className="mt-2 text-sm text-amber-800">需管理員明確確認與後端執行閘門同時成立才允許。</p>
+            <p className="text-sm font-medium text-amber-800">已封存月份</p>
+            <h2 className="mt-2 text-2xl font-bold text-amber-900">{archivedCount} 月</h2>
+            <p className="mt-2 text-sm text-amber-800">正式執行仍預設停用；需管理員明確確認與後端執行閘門同時成立。</p>
             <button
               type="button"
               disabled

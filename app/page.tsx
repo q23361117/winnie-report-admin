@@ -12,6 +12,9 @@ import {
   Timestamp,
 } from "firebase/firestore";
 
+import AdminPageHeader from "@/components/admin/AdminPageHeader";
+import AdminShell from "@/components/admin/AdminShell";
+import AdminStatCard from "@/components/admin/AdminStatCard";
 import { db } from "@/lib/firebase";
 
 /* =========================================================
@@ -942,14 +945,15 @@ export default function Home() {
   ======================================================= */
 
   return (
-    <main className="min-h-screen bg-[#f4f7fb] text-slate-900">
+    <AdminShell>
+    <div className="min-h-screen bg-[#f4f7fb] text-slate-900">
       <div className="flex min-h-screen">
 
         {/* =================================================
             左側選單
         ================================================= */}
 
-        <aside className="hidden w-64 shrink-0 flex-col bg-[#0f1b2d] px-5 py-6 text-white lg:flex">
+        <aside className="hidden w-64 shrink-0 flex-col bg-[#0f1b2d] px-5 py-6 text-white">
 
           <div className="flex items-center gap-3 px-2">
 
@@ -1130,7 +1134,7 @@ export default function Home() {
               手機版上方
           =============================================== */}
 
-          <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 lg:hidden">
+          <div className="hidden items-center justify-between border-b border-slate-200 bg-white px-5 py-4 lg:hidden">
 
             <div className="flex items-center gap-3">
 
@@ -1177,11 +1181,75 @@ export default function Home() {
 
           <div className="mx-auto max-w-7xl px-5 py-6 md:px-8 md:py-8">
 
+            <AdminPageHeader
+              section="營運管理中心"
+              title="營運總覽"
+              description="查看車隊單量、會員集點、後結帳務與乘車金使用狀況"
+              actions={
+                <button
+                  type="button"
+                  onClick={
+                    handleManualRefresh
+                  }
+                  disabled={
+                    dashboardRefreshing
+                  }
+                  className="flex h-12 min-w-36 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-label="查詢營運資料"
+                  title="查詢營運資料"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    className={`h-5 w-5 ${
+                      dashboardRefreshing
+                        ? "animate-spin"
+                        : ""
+                    }`}
+                  >
+                    <path d="M20 11a8.1 8.1 0 0 0-15.5-2M4 4v5h5" />
+                    <path d="M4 13a8.1 8.1 0 0 0 15.5 2M20 20v-5h-5" />
+                  </svg>
+
+                  <span>{dashboardRefreshing ? "查詢中..." : "查詢營運資料"}</span>
+                </button>
+              }
+            />
+
+            <section className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <AdminStatCard
+                label="Google 報表連線"
+                value={isConnected ? "已連線" : "未連線"}
+                note={dashboardError || "使用 /api/dashboard 手動查詢"}
+                tone={isConnected ? "good" : "warn"}
+              />
+              <AdminStatCard
+                label="本月有效單量"
+                value={String(monthCount)}
+                note={`報表：${sheetName}`}
+                tone="normal"
+              />
+              <AdminStatCard
+                label="Firestore 查詢"
+                value={firestoreConnected ? "已完成" : "未完成"}
+                note={firestoreError || "會員、集點、乘車金、後結"}
+                tone={firestoreConnected ? "good" : "warn"}
+              />
+              <AdminStatCard
+                label="系統狀態"
+                value={statusSummary}
+                note={`檢查時間：${formatTaipeiDateTime(statusCheckedAt)}`}
+                tone={sheetHealth === "ok" && firebaseHealth === "ok" ? "good" : "warn"}
+              />
+            </section>
+
             {/* ===============================================
                 頁面標題
             =============================================== */}
 
-            <header className="mb-7 flex flex-col justify-between gap-4 md:flex-row md:items-center">
+            <header className="hidden mb-7 flex-col justify-between gap-4 md:flex-row md:items-center">
 
               <div>
 
@@ -1824,7 +1892,8 @@ export default function Home() {
 
       </div>
 
-    </main>
+    </div>
+    </AdminShell>
   );
 }
 

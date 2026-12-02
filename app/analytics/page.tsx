@@ -6,6 +6,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import AdminShell from "@/components/admin/AdminShell";
 type DispatcherItem = {
   name: string;
   count: number;
@@ -457,10 +458,11 @@ export default function AnalyticsPage() {
   const connected =
     Boolean(data) && !error;
   return (
-    <main className="min-h-screen bg-[#f4f7fb] text-slate-900">
+    <AdminShell>
+    <div className="min-h-screen bg-[#f4f7fb] text-slate-900">
       <div className="flex min-h-screen">
         {/* 左側選單 */}
-        <aside className="hidden w-64 shrink-0 bg-[#0f1b2d] px-5 py-6 text-white lg:block">
+        <aside className="hidden w-64 shrink-0 bg-[#0f1b2d] px-5 py-6 text-white">
           <div className="flex items-center gap-3 px-2">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-500 text-xl">
               🚕
@@ -552,7 +554,7 @@ export default function AnalyticsPage() {
         {/* 右側內容 */}
         <section className="min-w-0 flex-1">
           {/* 手機頂部 */}
-          <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 lg:hidden">
+          <div className="hidden items-center justify-between border-b border-slate-200 bg-white px-5 py-4 lg:hidden">
             <div>
               <p className="font-bold">
                 維尼車隊
@@ -1006,7 +1008,8 @@ export default function AnalyticsPage() {
           </div>
         </section>
       </div>
-    </main>
+    </div>
+    </AdminShell>
   );
 }
 function SummaryRow({

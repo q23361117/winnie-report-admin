@@ -4,10 +4,33 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type DashboardApiResponse = {
-  success: boolean;
+  success?: boolean | string;
+  成功?: boolean | string;
   data?: unknown;
   message?: string;
+  訊息?: string;
+  [key: string]: unknown;
 };
+
+function parseSuccess(value: DashboardApiResponse): boolean {
+  if (value.success === true || value.success === "true") {
+    return true;
+  }
+
+  if (value.成功 === true || value.成功 === "true") {
+    return true;
+  }
+
+  return false;
+}
+
+function toRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+
+  return value as Record<string, unknown>;
+}
 
 export async function GET() {
   try {
@@ -26,6 +49,9 @@ export async function GET() {
     }
 
     const url = new URL(apiUrl);
+
+    // 顯式 action，避免 Apps Script 預設路由差異造成誤判。
+    url.searchParams.set("action", "dashboard");
 
     // 避免 Apps Script / CDN 回傳舊快取
     url.searchParams.set("_live", String(Date.now()));
@@ -84,15 +110,16 @@ export async function GET() {
       );
     }
 
-    if (
-      !result.success ||
-      !result.data
-    ) {
+    const success = parseSuccess(result);
+    const payload = result.data ?? toRecord(result);
+
+    if (!success || !payload) {
       return NextResponse.json(
         {
           success: false,
           message:
             result.message ||
+            result.訊息 ||
             "Google 試算表 API 沒有回傳有效資料",
         },
         {
@@ -104,7 +131,7 @@ export async function GET() {
     return NextResponse.json(
       {
         success: true,
-        data: result.data,
+        data: payload,
       },
       {
         status: 200,

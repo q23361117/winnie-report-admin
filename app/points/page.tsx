@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import AdminShell from "@/components/admin/AdminShell";
 import {
   collection,
   doc,
@@ -740,13 +741,10 @@ export default function PointsPage() {
   );
 
   return (
-    <main className="min-h-screen bg-[#f4f7fb] text-slate-900">
+    <AdminShell>
+    <div className="min-h-screen bg-[#f4f7fb] text-slate-900">
       <div className="flex min-h-screen">
-        <Sidebar />
-
         <section className="min-w-0 flex-1">
-          <MobileHeader />
-
           <div className="mx-auto max-w-7xl px-5 py-7 md:px-8">
             <header className="mb-7 flex flex-col justify-between gap-4 md:flex-row md:items-center">
               <div>
@@ -1101,7 +1099,8 @@ export default function PointsPage() {
           </div>
         </div>
       )}
-    </main>
+    </div>
+    </AdminShell>
   );
 }
 
