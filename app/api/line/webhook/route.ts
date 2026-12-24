@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebase-admin";
+import { observeAiEvent } from "@/lib/winnie-ai-observe";
+import { capturePilotEvents } from "@/lib/winnie-ai-pilot";
+import { config as pilotConfig } from "@/lib/winnie-ai-pilot-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -199,9 +202,19 @@ export async function POST(request: NextRequest) {
     }
     const body = JSON.parse(bodyText) as LineBody;
     const events = Array.isArray(body.events) ? body.events : [];
+    // WINNIE_AI_PILOT_BACKGROUND: signed events only, separate white-list pilot.
+    try {
+      if (pilotConfig()) after(async () => {
+        try { await capturePilotEvents(events); }
+        catch { console.warn("WINNIE_AI_PILOT_BACKGROUND_FAILED"); }
+      });
+    } catch { console.warn("WINNIE_AI_PILOT_SCHEDULE_FAILED"); }
     let stored = 0;
     for (const event of events) {
-      if ((await processEvent(event)) === "stored") stored++;
+      if ((await processEvent(event)) === "stored") {
+        stored++;
+        observeAiEvent(event);
+      }
     }
     console.info("LINE_WEBHOOK_RECEIVED", { received: events.length, stored });
     return NextResponse.json({ success: true, received: events.length, stored });
