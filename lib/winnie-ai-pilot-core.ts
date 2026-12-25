@@ -18,9 +18,9 @@ export function authorized(header: string | null, token: string) {
 type EventLike = {
   type?: string; mode?: string; webhookEventId?: string; timestamp?: number;
   source?: {type?: string; userId?: string};
-  message?: {id?: string; type?: string; text?: string; title?: string; address?: string; latitude?: number; longitude?: number};
+  message?: {id?: string; type?: string; text?: string; title?: string; address?: string; latitude?: number; longitude?: number; stickerId?: string; packageId?: string; stickerResourceType?: string; duration?: number; fileName?: string; fileSize?: number; contentProvider?: {type?: string}};
 };
-export type PilotMessage = { eventId: string; messageId: string; sender: string; timestamp: number; type: string; text?: string; address?: string; title?: string; latitude?: number; longitude?: number };
+export type PilotMessage = { eventId: string; messageId: string; sender: string; timestamp: number; type: string; text?: string; address?: string; title?: string; latitude?: number; longitude?: number; stickerId?: string; packageId?: string; stickerResourceType?: string; duration?: number; fileName?: string; fileSize?: number; mediaAvailable?: boolean };
 export function normalizeEvent(e: EventLike, user: string, now = Date.now()): PilotMessage | null {
   if (!uid(user) || e?.type !== "message" || e.mode === "standby" || e.source?.type !== "user" || e.source.userId !== user) return null;
   const m = e.message;
@@ -30,6 +30,16 @@ export function normalizeEvent(e: EventLike, user: string, now = Date.now()): Pi
   if (m.type==="location") {
     if (typeof m.latitude!=="number" || typeof m.longitude!=="number" || !Number.isFinite(m.latitude) || !Number.isFinite(m.longitude) || Math.abs(m.latitude)>90 || Math.abs(m.longitude)>180) return null;
     return {...base,address:typeof m.address==="string"?m.address.slice(0,200):"",title:typeof m.title==="string"?m.title.slice(0,100):"",latitude:m.latitude,longitude:m.longitude};
+  }
+  if (m.type==="sticker") {
+    if (!id(m.stickerId) || !id(m.packageId)) return null;
+    return {...base,stickerId:m.stickerId,packageId:m.packageId,stickerResourceType:typeof m.stickerResourceType==="string"?m.stickerResourceType.slice(0,40):""};
+  }
+  if (["image","audio","video","file"].includes(m.type || "")) {
+    const mediaAvailable=m.contentProvider?.type==="line" || (m.contentProvider===undefined && m.type==="file");
+    return {...base,mediaAvailable,...(typeof m.duration==="number"&&Number.isSafeInteger(m.duration)&&m.duration>=0?{duration:m.duration}:{}),
+      ...(m.type==="file"&&typeof m.fileName==="string"?{fileName:m.fileName.slice(0,200)}:{}),
+      ...(m.type==="file"&&typeof m.fileSize==="number"&&Number.isSafeInteger(m.fileSize)&&m.fileSize>=0?{fileSize:m.fileSize}:{})};
   }
   return null;
 }
