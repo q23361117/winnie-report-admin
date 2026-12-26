@@ -104,7 +104,55 @@ export async function GET(request:NextRequest) {
     if(live?.status==="ok") profile={sender:cfg.user,displayName:live.displayName||profile?.displayName||"",
       adminAlias:profile?.adminAlias||"",customerCode:profile?.customerCode||"",customerName:profile?.customerName||"",
       pictureUrl:live.pictureUrl||"",pictureStatus:live.pictureStatus||"missing"};
-    return send({ok:true,channelId:CHANNEL,events,...(profile===undefined?{}:{profile}),...(live?{profileRefresh:live.status,...(live.status==="ok"?{avatarData:live.avatarData||"",avatarFetch:live.avatarFetch||"unavailable",pictureHost:live.pictureHost||""}:{})}:{})});
+    return send({ok:true,channelId:CHANNEL,manualReplyEnabled:manualEnabled(),events,...(profile===undefined?{}:{profile}),...(live?{profileRefresh:live.status,...(live.status==="ok"?{avatarData:live.avatarData||"",avatarFetch:live.avatarFetch||"unavailable",pictureHost:live.pictureHost||""}:{})}:{})});
   }
   catch { console.warn("WINNIE_AI_PILOT_PULL_FAILED"); return send({ok:false},503); }
+}
+
+// R7: explicitly enabled, owner-originated, one configured test recipient only.
+const manualEnabled=()=>typeof process!=="undefined"&&process.env.WINNIE_AI_MANUAL_REPLY==="pilot";
+const digest=(v:string)=>createHash("sha256").update(v).digest("hex");
+export async function POST(request:NextRequest) {
+  const cfg=config();
+  if(!cfg||!authorized(request.headers.get("authorization"),cfg.token)||!manualEnabled())return send({ok:false},404);
+  if(request.headers.get("content-type")?.split(";")[0]!=="application/json"||!request.body)return send({ok:false},400);
+  let body: {recipient?:unknown;requestId?:unknown;text?:unknown};
+  try {
+    const reader=request.body.getReader();let n=0;const chunks:Uint8Array[]=[];
+    while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>8192){await reader.cancel();return send({ok:false},413)}chunks.push(value)}
+    body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  }catch{return send({ok:false},400)}
+  if(!body||typeof body!=="object"||Object.keys(body).some(k=>!["recipient","requestId","text"].includes(k))||body.recipient!==cfg.user||typeof body.requestId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.requestId)||typeof body.text!=="string"||!body.text.trim()||body.text.length>500)return send({ok:false,reason:"invalid-request"},400);
+  const token=process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  if(!token)return send({ok:false,reason:"credentials-missing"},503);
+  const root=adminDb.collection("winnieAiPilotV1").doc(digest(cfg.user));
+  const id="manual-"+body.requestId;
+  const ref=root.collection("events").doc(digest(id));
+  const quota=root.collection("manualReplyLimits").doc("current");
+  const message={eventId:id,messageId:id,sender:cfg.user,timestamp:Date.now(),type:"outbound",text:body.text.trim(),status:"pending"};
+  try {
+    const events=await readPilotEvents(cfg.user);
+    if(!events.some(e=>e.sender===cfg.user&&["text","location","sticker","image","audio","video","file"].includes(e.type)))return send({ok:false,reason:"no-recent-inbound"},409);
+    // Check the channel credential belongs to the intended official account before any send.
+    const info=await fetch("https://api.line.me/v2/bot/info",{headers:{Authorization:"Bearer "+token},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5000)});
+    if(!info.ok||String((await info.json()).basicId).toLowerCase()!=="@404lpjol")return send({ok:false,reason:"channel-not-verified"},503);
+    const claim=await adminDb.runTransaction(async tx=>{
+      const prev=await tx.get(ref);
+      if(prev.exists){const old=prev.data()!;return old.sender===cfg.user&&old.text===message.text?{kind:"duplicate",event:old}:{kind:"conflict"}}
+      const limit=(await tx.get(quota)).data();const now=Date.now();
+      const day=Math.floor(now/86400000), count=limit?.day===day?Number(limit.count)||0:0;
+      if(count>=20||now-Number(limit?.last||0)<5000)return {kind:"limit"};
+      tx.create(ref,message);tx.set(quota,{day,count:count+1,last:now});return {kind:"new"};
+    });
+    if(claim.kind==="duplicate")return send({ok:true,event:claim.event});
+    if(claim.kind!=="new")return send({ok:false,reason:claim.kind},409);
+    // Never automatically retry. A lost response is explicitly uncertain; the claim stays durable.
+    let status="uncertain";
+    try{
+      const r=await fetch("https://api.line.me/v2/bot/message/push",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json","X-Line-Retry-Key":body.requestId},body:JSON.stringify({to:cfg.user,messages:[{type:"text",text:message.text}]}),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(8000)});
+      if(r.ok)status="accepted";else if([400,401,403,404,413,429].includes(r.status))status="rejected";
+    }catch{}
+    try{await ref.update({status});}catch{return send({ok:true,event:message});}
+    return send({ok:true,event:{...message,status}});
+  }catch{return send({ok:false,reason:"unavailable-check-line"},503)}
 }
